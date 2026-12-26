@@ -1,0 +1,20 @@
+{
+  "name": "paperfolio",
+  "version": "2.0.0",
+  "description": "Practice stock trading with fake money, live prices, scraped news and analysis tools",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@vercel/functions": "^4.0.7",
+    "nodemailer": "^11.1.0",
+    "pg": "^8.23.1"
+  }
+}
