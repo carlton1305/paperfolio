@@ -1,0 +1,9 @@
+.resume h2 { margin: 0; font: 600 2em/1.1 'IBM Plex Sans', sans-serif; }
+.resume .contact { margin: 0.4em 0 0; }
+.resume a { color: #3a2fa0; }
+.resume h3 { margin: 1.2em 0 0.5em; padding-bottom: 0.15em; border-bottom: 1.5px solid #1d1840; font: 600 1.15em/1.3 'IBM Plex Sans', sans-serif; }
+.resume h4 { margin: 0; font: 600 1em/1.4 'IBM Plex Sans', sans-serif; }
+.resume .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1em; margin-top: 0.55em; }
+.resume .row span { color: #4d4670; }
+.resume ul { margin: 0.2em 0 0; padding-left: 1.15em; }
+.resume li { margin: 0.1em 0; }
