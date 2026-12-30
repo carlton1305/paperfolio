@@ -40,6 +40,7 @@ It is the same site with the same account, opened from its own icon in its own w
 | --- | --- |
 | Prices, history, search | Yahoo Finance's public chart service (unofficial, no key) |
 | Puts and calls | Estimated from the stock's price and past movement with the Black-Scholes formula (`public/shared/pricing.js`) |
+| Discounted cash flow | Company accounts, sector and the 10-year government bond yield from Yahoo Finance (unofficial, no key); the share count is checked against Finviz. The maths is in `public/shared/dcf.js` |
 | News | Yahoo Finance feed, Google News feed, and headlines scraped from Finviz |
 | Company figures (P/E, margins and so on) | Scraped from Finviz |
 
@@ -50,6 +51,7 @@ These are free and unofficial, so any of them can change or block requests one d
 - Only stocks and ETFs priced in US dollars can be traded. Others can be viewed.
 - Trades fill at the latest price, with no fees, even when the market is closed.
 - Puts and calls: open a stock and choose Puts and calls. You can buy contracts and sell the ones you own. Buys fill at the asking price and sells at the bid, 100 shares a contract. Whatever you still own at expiry is paid out in cash from that day's closing price, instead of shares changing hands. You can't sell contracts you don't own.
+- "What it could be worth" on a stock's page is a ten-year discounted cash flow estimate. The starting numbers are worked out from the company's accounts, and you can change them. It is not offered for funds, banks, insurers, property companies, or companies that report in a different currency from their share price.
 - Share splits are applied to what you own. Dividends are not paid.
 - Accounts are saved in `data/paperfolio.json`. Passwords are stored hashed. Back this file up to keep accounts.
 - Started this way, only your own computer can open the site.

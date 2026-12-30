@@ -78,6 +78,7 @@ export function createApi(market) {
       }
       case 'GET news': return { body: await market.news(symbolOf(decodeURIComponent(arg ?? ''))) };
       case 'GET stats': return { body: await market.stats(symbolOf(decodeURIComponent(arg ?? ''))) };
+      case 'GET valuation': return { body: await market.valuation(symbolOf(decodeURIComponent(arg ?? ''))) };
       case 'GET options': {
         const symbol = symbolOf(decodeURIComponent(arg ?? ''));
         return { body: chainFor(await market.options(symbol), symbol, query.expiry) };

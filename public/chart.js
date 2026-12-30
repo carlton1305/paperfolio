@@ -65,7 +65,7 @@ export function chart(box, o) {
     });
     for (const x of [...o.series].reverse()) if (!x.hidden) svg.append(s('path', { d: path(x.values), fill: 'none', stroke: x.color, 'stroke-width': x.width ?? 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', ...(x.dash ? { 'stroke-dasharray': x.dash } : {}) }));
     for (const m of o.marks ?? []) {
-      svg.append(s('circle', { cx: X(m.i), cy: Y(o.series[0].values[m.i]), r: 6, fill: m.side === 'buy' ? 'var(--up)' : 'var(--down)', stroke: 'var(--bg)', 'stroke-width': 2 }));
+      svg.append(s('circle', { cx: X(m.i), cy: Y(o.series[0].values[m.i]), r: 6, fill: m.color ? m.color : m.side === 'buy' ? 'var(--up)' : 'var(--down)', stroke: 'var(--bg)', 'stroke-width': 2 }));
     }
     if (o.ends) {
       const labels = o.series.map((x) => ({ name: x.name, y: Y(x.values.at(-1)) })).sort((a, b) => a.y - b.y);
@@ -85,7 +85,7 @@ export function chart(box, o) {
       for (const x of o.series) if (x.values[i] != null) line(x.color, (o.tipfmt ?? o.fmt)(x.values[i]), x.name);
       if (o.candles) { const c = o.candles[i]; line(null, `${o.fmt(c.l)} to ${o.fmt(c.h)}`, 'Low to high'); }
       if (o.bars?.values[i] != null) line('var(--soft)', (o.tipfmt ?? o.fmt)(o.bars.values[i]), o.bars.name);
-      for (const m of o.marks ?? []) if (m.i === i) { const d = document.createElement('div'); d.textContent = m.side === 'buy' ? 'You bought here' : 'You sold here'; tip.append(d); }
+      for (const m of o.marks ?? []) if (m.i === i) { const d = document.createElement('div'); d.textContent = m.text ? m.text : m.side === 'buy' ? 'You bought here' : 'You sold here'; tip.append(d); }
       const d = document.createElement('div'); d.textContent = o.when(o.times[i]); tip.append(d);
       tip.hidden = false;
       const w = tip.offsetWidth, x = X(i);
@@ -100,6 +100,58 @@ export function chart(box, o) {
       if (step) { e.preventDefault(); show(Math.max(0, Math.min(n - 1, (current ?? n - 1) + step))); }
     });
     box.append(svg, tip);
+  };
+  let width = 0;
+  box._ro = new ResizeObserver(() => { if (box.clientWidth !== width) { width = box.clientWidth; draw(); } });
+  box._ro.observe(box);
+}
+
+/**
+ * Grouped bars from a zero line, with a tooltip per group.
+ * o: { label, height, fmt, groups:[{ label, title, bars:[{name,color,value}] }] }
+ */
+export function barChart(box, o) {
+  box.classList.add('chart');
+  box._ro?.disconnect();
+  const n = o.groups.length, slots = Math.max(...o.groups.map((g) => g.bars.length));
+  let current = null;
+  const draw = () => {
+    const W = box.clientWidth;
+    if (!W) return;
+    const H = o.height, all = o.groups.flatMap((g) => g.bars.map((b) => b.value));
+    let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+    const pad = (hi - lo || 1) * 0.06; if (lo < 0) lo -= pad; if (hi > 0) hi += pad;
+    const ys = ticks(lo, hi, 4), left = Math.max(...ys.map((v) => o.fmt(v).length)) * 8.2 + 12, top = 10, bottom = 24, step = (W - left - 4) / n;
+    const Y = (v) => top + (1 - (v - lo) / (hi - lo)) * (H - top - bottom), mid = (i) => left + step * (i + 0.5);
+    const svg = s('svg', { height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${o.label}. Use the left and right arrow keys to read values.`, tabindex: 0 });
+    for (const v of ys) svg.append(s('line', { x1: left, x2: W - 4, y1: Y(v), y2: Y(v), stroke: v === 0 ? 'var(--soft)' : 'var(--grid)' }), s('text', { x: left - 8, y: Y(v) + 4, 'text-anchor': 'end' }, o.fmt(v)));
+    const band = s('rect', { y: top, width: step, height: H - top - bottom, fill: 'var(--band)', visibility: 'hidden' });
+    svg.append(band);
+    const bw = Math.max(2, Math.min(18, (step * 0.8 - 2 * (slots - 1)) / slots)), every = Math.ceil(40 / step);
+    o.groups.forEach((g, i) => {
+      const wide = g.bars.length * bw + 2 * (g.bars.length - 1);
+      g.bars.forEach((b, k) => {
+        const x = mid(i) - wide / 2 + k * (bw + 2), tall = Math.abs(Y(b.value) - Y(0)), r = Math.min(4, bw / 2, tall), d = b.value < 0 ? 1 : -1, end = Y(b.value);
+        svg.append(s('path', { fill: b.color, d: `M${x} ${Y(0)}V${end - d * r}Q${x} ${end} ${x + r} ${end}H${x + bw - r}Q${x + bw} ${end} ${x + bw} ${end - d * r}V${Y(0)}Z` }));
+      });
+      if (i % every === 0) svg.append(s('text', { x: mid(i), y: H - 5, 'text-anchor': 'middle' }, g.label));
+    });
+    const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true;
+    const show = (i) => {
+      current = i; band.setAttribute('x', left + step * i); band.setAttribute('visibility', 'visible');
+      tip.replaceChildren(...o.groups[i].bars.map((b) => { const d = document.createElement('div'), k = document.createElement('i'), v = document.createElement('b'); k.style.background = b.color; v.textContent = o.fmt(b.value); d.append(k, v, ` ${b.name}`); return d; }));
+      const d = document.createElement('div'); d.textContent = o.groups[i].title; tip.append(d);
+      tip.hidden = false;
+      const w = tip.offsetWidth, x = mid(i);
+      tip.style.left = `${Math.max(0, x + step / 2 + 8 + w > W ? x - step / 2 - 8 - w : x + step / 2 + 8)}px`;
+    };
+    const hide = () => { current = null; tip.hidden = true; band.setAttribute('visibility', 'hidden'); };
+    const clampTo = (i) => Math.max(0, Math.min(n - 1, i));
+    svg.addEventListener('pointermove', (e) => show(clampTo(Math.floor((e.clientX - svg.getBoundingClientRect().left - left) / step))));
+    svg.addEventListener('pointerleave', hide);
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', (e) => { const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (by) { e.preventDefault(); show(clampTo(current == null ? (by > 0 ? 0 : n - 1) : current + by)); } });
+    box.replaceChildren(svg, tip);
   };
   let width = 0;
   box._ro = new ResizeObserver(() => { if (box.clientWidth !== width) { width = box.clientWidth; draw(); } });

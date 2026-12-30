@@ -1,5 +1,6 @@
 import * as ind from './shared/indicators.js';
-import { chart } from './chart.js';
+import { barChart, chart } from './chart.js';
+import { dcf, growthFor, growthRange } from './shared/dcf.js';
 
 // ---- helpers ----
 const $ = (id) => document.getElementById(id);
@@ -284,10 +285,74 @@ function watchCells({ symbol, quote: q }) {
   const ch = dayChange(q);
   return [who(symbol, q?.name ?? 'No price right now'), [price(q?.price, q?.currency), h('small', {}, h('span', { class: tint(ch) }, arrow(ch), pct(ch)))]];
 }
-let watchSort = 'added';
+let watchSort = 'added', watchPick = null, watchRange = '6M';
+const wideScreen = matchMedia('(min-width:1001px)'); // same width as in style.css
+
+/** Where today's price sits between the lowest and highest of the past year. */
+function yearBar(q) {
+  if (!q || q.yearLow == null || !(q.yearHigh > q.yearLow)) return '–';
+  const at = Math.max(0, Math.min(1, (q.price - q.yearLow) / (q.yearHigh - q.yearLow)));
+  return h('div', { class: 'yearbar' }, h('div', { 'aria-hidden': 'true' }, h('i', { style: `left:${at * 100}%` })), h('small', {}, h('span', {}, price(q.yearLow, q.currency)), h('span', {}, price(q.yearHigh, q.currency))));
+}
+
+/** The chosen stock beside the list on a wide screen: chart, figures and headlines. */
+function watchPane() {
+  const head = h('div', { class: 'row between' }), title = h('p', { class: 'soft', style: 'margin:0' }), main = h('div'), figures = h('div'), news = h('div', { class: 'stack-y' });
+  const el = h('aside', { class: 'card stack-y pane', 'aria-label': 'Chosen stock' }, head, title, main,
+    choices(['1D', '5D', '1M', '6M', '1Y', '5Y'].map((r) => [r, r]), watchRange, (r) => { watchRange = r; paintChart(); }, 'Time range'), figures, news);
+  let symbol = null, q = null;
+  // The card opens the stock too. A finger on the chart reads its values instead.
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('a, button, .seg') || (e.pointerType === 'touch' && main.contains(e.target)) || String(getSelection())) return;
+    location.hash = link(symbol);
+  });
+  const kept = new Map();
+  const recent = (path) => { // asks again after five minutes
+    let hit = kept.get(path);
+    if (!hit || Date.now() - hit.at > 300_000) { hit = { at: Date.now(), answer: get(path) }; kept.set(path, hit); hit.answer.catch(() => kept.delete(path)); }
+    return hit.answer;
+  };
+  async function paintChart() {
+    const mine = symbol, range = watchRange, current = () => mine === symbol && range === watchRange;
+    main.classList.add('busy');
+    let pts = [], problem = 'There are no prices for this period.';
+    try {
+      pts = (await recent(`/api/history/${enc(mine)}?range=${DAYS[range] ? '2Y' : range}`)).points;
+      if (DAYS[range] && pts.length) { const start = pts.at(-1).t - DAYS[range] * 86_400_000; pts = pts.filter((p) => p.t >= start); }
+    } catch (e) { problem = e.message; }
+    if (!current()) return;
+    main.classList.remove('busy');
+    if (pts.length < 2) { main._ro?.disconnect(); title.textContent = ''; main.replaceChildren(h('p', { class: 'soft' }, problem)); return; }
+    const change = pts.at(-1).c / (range === '1D' && q?.prevClose ? q.prevClose : pts[0].c) - 1, times = pts.map((p) => p.t), cur = q?.currency;
+    const late = YEARS[range] && times[0] > Date.now() - YEARS[range] * 365.25 * 86_400_000 + 45 * 86_400_000;
+    title.textContent = `${change >= 0 ? 'Up' : 'Down'} ${plainPct(Math.abs(change))} ${late ? `since ${dYear(times[0])}, where its prices start` : PERIOD[range]}`;
+    chart(main, { label: `${q?.name ?? mine} price`, times, height: 300, fill: true, series: [{ name: 'Price', color: change < 0 ? 'var(--down)' : 'var(--up)', values: pts.map((p) => p.c) }],
+      fmt: cur === 'USD' ? axisUsd : (v) => String(+v.toFixed(2)), tipfmt: (v) => price(v, cur), when: range === '1D' || range === '5D' ? dBoth : dFull, xfmt: range === '1D' ? dTime : YEARS[range] || range === '1Y' ? dYear : dMonth });
+  }
+  async function paintNews() {
+    const mine = symbol;
+    news.replaceChildren(h('p', { class: 'soft' }, 'Gathering headlines…'));
+    let kids;
+    try {
+      const { items } = await recent(`/api/news/${enc(mine)}`), about = items.filter((x) => x.about), top = (about.length ? about : items).slice(0, 4);
+      kids = top.length ? [h('ul', { class: 'news' }, top.map((x) => h('li', {}, x.url ? h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.title) : h('b', {}, x.title), h('p', { class: 'soft' }, [x.source, ago(x.time)].filter(Boolean).join(', ')))))] : [h('p', { class: 'soft' }, 'No headlines right now.')];
+    } catch (e) { kids = [h('p', { class: 'soft' }, `News is not available. ${e.message}`)]; }
+    if (mine === symbol) news.replaceChildren(...kids);
+  }
+  return { el, show(item) {
+    const fresh = item.symbol !== symbol, ch = dayChange(item.quote), money = (v) => price(v, q?.currency);
+    symbol = item.symbol; q = item.quote;
+    if (fresh || !head.contains(document.activeElement)) head.replaceChildren(h('div', { class: 'who' }, badge(symbol, 'lg'), h('div', {}, h('h2', { style: 'margin:0' }, q?.name ?? symbol), h('span', { class: 'soft' }, q ? `${symbol} on ${q.exchange}` : 'No price right now'))),
+      h('div', { class: 'row' }, q && h('div', { style: 'text-align:right' }, h('div', { class: 'mid' }, money(q.price)), h('span', { class: tint(ch), style: 'font-weight:600' }, arrow(ch), pct(ch)), h('span', { class: 'soft' }, ' today')), h('a', { class: 'btn sm', href: link(symbol), style: 'text-decoration:none' }, `Open ${symbol}`)));
+    figures.replaceChildren(q ? facts([['Today’s range', `${money(q.dayLow)} – ${money(q.dayHigh)}`], ['52-week range', `${money(q.yearLow)} – ${money(q.yearHigh)}`], ['Volume today', compact(q.volume)], ['Previous close', money(q.prevClose)]]) : '');
+    // The 30-second refresh leaves the chart alone while someone is reading it.
+    if (fresh || !main.matches(':hover, :focus-within')) paintChart();
+    if (fresh) { el.scrollTop = 0; paintNews(); }
+  } };
+}
 async function watchlistView(root, alive) {
   let items = [], off = new Set();
-  const list = h('div'), title = h('h1', {}, 'Watchlist'), sorter = choices([['added', 'Added'], ['gains', 'Gains'], ['drops', 'Drops'], ['az', 'A to Z']], watchSort, (v) => { watchSort = v; paint(); }, 'Sort by');
+  const list = h('div'), pane = watchPane(), page = h('div', { class: 'watchpage' }), title = h('h1', {}, 'Watchlist'), sorter = choices([['added', 'Added'], ['gains', 'Gains'], ['drops', 'Drops'], ['az', 'A to Z']], watchSort, (v) => { watchSort = v; paint(); }, 'Sort by');
   const star = (symbol) => {
     const b = h('button', { class: 'btn alt sm star', type: 'button', 'aria-label': `Watch ${symbol}`, onclick: async () => {
       b.disabled = true;
@@ -298,23 +363,116 @@ async function watchlistView(root, alive) {
     b.innerHTML = STAR; show();
     return b;
   };
+  const pick = (symbol) => {
+    const item = items.find((x) => x.symbol === symbol);
+    pane.el.hidden = !item;
+    if (!item) return;
+    watchPick = symbol;
+    list.querySelectorAll('tbody tr').forEach((tr) => tr.classList.toggle('on', tr.dataset.symbol === symbol));
+    if (wideScreen.matches) pane.show(item);
+  };
   const paint = () => {
     // Stocks without a price go last.
     const by = (dir) => (a, b) => { const x = dayChange(a.quote), y = dayChange(b.quote); return x == null || y == null ? (x == null) - (y == null) : dir * (x - y); };
     const sorted = { added: () => items, gains: () => [...items].sort(by(-1)), drops: () => [...items].sort(by(1)), az: () => [...items].sort((a, b) => a.symbol.localeCompare(b.symbol)) }[watchSort]();
     sorter.hidden = items.length < 2;
-    list.replaceChildren(items.length ? table(['Stock', 'Price', h('span', { class: 'sr' }, 'Watching')], sorted.map((x) => [...watchCells(x), star(x.symbol)]), 'watch') : h('p', { class: 'soft' }, 'Nothing here yet. Search for a stock and tap its star to follow it here.'));
+    list.replaceChildren(items.length ? table(['Stock', 'Past year', 'Price', h('span', { class: 'sr' }, 'Watching')], sorted.map((x) => { const [stock, now] = watchCells(x); return [stock, yearBar(x.quote), now, star(x.symbol)]; }), 'watch') : h('p', { class: 'soft' }, 'Nothing here yet. Search for a stock and tap its star to follow it here.'));
+    page.classList.toggle('duo', items.length > 0);
+    list.querySelectorAll('tbody tr').forEach((tr, i) => { tr.dataset.symbol = sorted[i].symbol; });
+    pick(items.some((x) => x.symbol === watchPick) ? watchPick : sorted[0]?.symbol);
   };
+  // A press anywhere on a row opens the stock. Beside the list there is room to look first, so there the first press shows it and the next one opens it.
+  let wait;
+  const rowOf = (e) => e.target.closest('tbody tr')?.dataset.symbol;
+  list.addEventListener('click', (e) => {
+    const symbol = rowOf(e);
+    // The whole star cell is left out, so a near miss does not leave the page.
+    if (!symbol || e.target.closest('a, button, td:last-child') || String(getSelection())) return;
+    if (wideScreen.matches && symbol !== watchPick) pick(symbol); else location.hash = link(symbol);
+  });
+  list.addEventListener('focusin', (e) => { const symbol = rowOf(e); clearTimeout(wait); if (wideScreen.matches && symbol && e.target.matches('a')) wait = setTimeout(() => { if (alive()) pick(symbol); }, 250); });
+  const resized = () => { if (!alive()) wideScreen.removeEventListener('change', resized); else pick(watchPick); };
+  wideScreen.addEventListener('change', resized);
   const load = async () => { const p = await get('/api/portfolio'); if (!alive()) return; items = p.watch; off = new Set(); paint(); };
   await load();
   if (!alive()) return null;
-  root.replaceChildren(h('section', { class: 'band' }, h('div', { class: 'stack-y', style: 'max-width:760px;margin-inline:0 auto' }, h('div', { class: 'row between' }, title, sorter), list)));
+  page.append(h('div', { class: 'stack-y' }, h('div', { class: 'row between' }, title, sorter), list), pane.el);
+  root.replaceChildren(h('section', { class: 'band' }, page));
   return () => { if (!off.size && !list.contains(document.activeElement)) return load(); };
 }
 
 // ---- one stock ----
 const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>';
+/** What a company's future cash could be worth per share, with assumptions the visitor can change. */
+function valueBox(symbol, getQuote) {
+  const el = h('div', {}, h('p', { class: 'soft' }, 'Loading the company accounts…'));
+  let paint = () => {};
+  const big = (v) => `${v < 0 ? '-' : ''}$${Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(Math.abs(v))}`;
+  const whole = (x) => String(+(x * 100).toFixed(1));
+  get(`/api/valuation/${enc(symbol)}`).then((v) => {
+    const scale = Math.abs(v.start) >= 1e9 ? [1e9, 'billions'] : [1e6, 'millions'], money = (x) => price(x, getQuote().currency);
+    const rate = (id, label, note) => { const box = field(id, label, { type: 'number', step: 'any', inputmode: 'decimal' }, note); return { box, input: box.querySelector('input') }; };
+    const grew = v.pastGrowth == null ? 'Its past sales were not found, so this is a plain guess.' : `Sales ${v.pastGrowth >= 0 ? 'grew' : 'shrank'} ${plainPct(Math.abs(v.pastGrowth))} a year over ${v.pastYears} ${v.pastYears === 1 ? 'year' : 'years'}.${v.pastGrowth - v.growth > 0.001 ? ' Few companies keep that up, so this starts lower.' : v.growth - v.pastGrowth > 0.001 ? ' This starts from a smaller drop.' : ''}`;
+    const start = rate('dcs', `Yearly cash flow, in ${scale[1]} of dollars`, `Free cash flow before interest, for the year to ${dFull(Date.parse(`${v.startDate}T12:00Z`))}.`);
+    const growth = rate('dcg', 'Growth a year for five years, %', grew);
+    const discount = rate('dcr', 'Return investors want, %', `From ${plainPct(v.bondYield)} on government bonds plus extra for this stock's risk. Higher means a lower value.`);
+    const longRun = rate('dcl', 'Growth after year ten, %', 'Roughly how fast the whole economy grows.');
+    const reset = () => { start.input.value = +(v.start / scale[0]).toFixed(2); growth.input.value = whole(v.growth); discount.input.value = whole(v.discount); longRun.input.value = whole(v.longRun); };
+    const read = (x, by) => (x.input.value.trim() === '' ? NaN : Number(x.input.value) * by);
+    const out = h('div', { class: 'stack-y', 'aria-live': 'polite' }), grid = h('div'), flowBox = h('div'), growBox = h('div'), growPart = h('div'), byYear = h('div'), flowKey = h('ul', { class: 'key', style: 'margin:8px 0' });
+    const keyItem = (color, text) => h('li', {}, h('i', { style: `background:${color}` }), text);
+    growPart.append(h('h3', {}, 'The estimate at other growth rates'), h('ul', { class: 'key', style: 'margin:8px 0' }, keyItem('var(--s1)', 'Estimate per share'), keyItem('var(--soft)', "Today's price"), h('li', {}, h('i', { style: 'background:var(--s1);width:10px;height:10px;border-radius:50%' }), 'Your growth number')), growBox);
+    // The last twelve months can be newer than the last full year.
+    const past = v.flows.map((f) => ({ label: f.date.slice(0, 4), name: `Year to ${dFull(Date.parse(`${f.date}T12:00Z`))}`, value: f.value }));
+    if (v.startDate > (v.flows.at(-1)?.date ?? '')) past.push({ label: 'Now', name: `12 months to ${dFull(Date.parse(`${v.startDate}T12:00Z`))}`, value: v.latest });
+    let drawn = '';
+    // Skips a redraw when nothing changed, so a price refresh doesn't close an open tooltip.
+    const paintGraphs = (q, inputs, r, need) => {
+      const now = JSON.stringify([q.price, r, need, inputs.growth]);
+      if (now === drawn) return;
+      drawn = now;
+      const ok = r.perShare != null, first = Number(v.startDate.slice(0, 4)) + 1, ahead = ok ? r.years.map((y, i) => ({ year: String(first + i), ...y })) : [];
+      flowKey.replaceChildren(keyItem('var(--soft)', 'Reported'), ...(ok ? [keyItem('var(--s1)', 'Expected'), keyItem('var(--s2)', "Expected, in today's value")] : []));
+      const groups = [...past.map((f) => ({ label: f.label, title: f.name, bars: [{ name: 'Reported', color: 'var(--soft)', value: f.value }] })),
+        ...ahead.map((y) => ({ label: y.year, title: `${y.year}, expected`, bars: [{ name: 'Expected', color: 'var(--s1)', value: y.flow }, { name: "In today's value", color: 'var(--s2)', value: y.today }] }))];
+      if (groups.length) barChart(flowBox, { label: `${symbol} free cash flow by year`, height: 260, fmt: big, groups }); else flowBox.replaceChildren(h('p', { class: 'soft' }, 'No past figures were found.'));
+      byYear.replaceChildren(table(['Year', 'Free cash flow', "In today's value"], [...past.map((f) => [f.name, big(f.value), '–']), ...ahead.map((y) => [`${y.year}, expected`, big(y.flow), big(y.today)])]));
+      growPart.hidden = !(ok && r.perShare > 0);
+      if (growPart.hidden) return;
+      const { at, values } = growthRange(inputs.growth, need), pc = (x) => `${fixed(x * 100, 1)}%`;
+      chart(growBox, { label: `${symbol} estimate at different growth rates`, height: 260, times: values, xfmt: pc, when: (g) => `if it grows ${pc(g)} a year`, fmt: axisUsd, tipfmt: money,
+        series: [{ name: 'Estimate', color: 'var(--s1)', values: values.map((g) => Math.max(0, dcf({ ...inputs, growth: g }).perShare)) }, { name: "Today's price", color: 'var(--soft)', values: values.map(() => q.price), dash: '5 4' }],
+        marks: [{ i: at, color: 'var(--s1)', text: 'Your growth number' }] });
+    };
+    paint = () => {
+      const q = getQuote(), inputs = { ...v, start: read(start, scale[0]), growth: read(growth, 0.01), discount: read(discount, 0.01), longRun: read(longRun, 0.01) }, r = dcf(inputs), need = r.perShare == null ? null : growthFor(q.price, inputs);
+      paintGraphs(q, inputs, r, need);
+      grid.replaceChildren();
+      if (r.perShare == null) {
+        out.replaceChildren(h('p', {}, inputs.start <= 0 ? `${symbol} spent more cash than it made in this period, so there is no cash flow to value. You can type the yearly cash flow you think it will reach.`
+          : inputs.discount - inputs.longRun < 0.01 ? 'The return investors want has to be at least 1 point higher than the growth after year ten.' : 'Fill in all four numbers to see an estimate.'));
+        return;
+      }
+      if (r.perShare <= 0) { out.replaceChildren(h('p', {}, `With these numbers ${symbol} owes more than its future cash is worth, so the estimate for its shares is zero.`)); return; }
+      const gap = r.perShare / q.price - 1;
+      out.replaceChildren(h('div', {}, h('div', { class: 'mid' }, `${money(r.perShare)} a share`), h('p', { style: 'margin:4px 0 0' }, h('span', { class: tint(gap), style: 'font-weight:600' }, `${plainPct(Math.abs(gap))} ${gap >= 0 ? 'above' : 'below'}`), ` today's price of ${money(q.price)}`)),
+        h('p', {}, need == null ? 'No growth rate between -50% and 100% a year would explain today\'s price with the other numbers here.' : `Today's price makes sense if its cash flow grows about ${fixed(need * 100, 1)}% a year for five years.`),
+        facts([['Cash from the next ten years', big(r.tenYears)], ['Cash from after that', big(r.later)], ['Cash it holds', big(v.cash)], ['Debt it owes', big(-v.debt)], ['Worth in total', big(r.equity)], ['Shares', compact(v.shares)]], 'list'));
+      const gs = [-0.04, -0.02, 0, 0.02, 0.04].map((d) => inputs.growth + d), rs = [-0.01, 0, 0.01].map((d) => inputs.discount + d);
+      grid.append(h('h3', {}, 'If the guesses are a little off'), h('div', { class: 'scroll' }, h('table', { class: 'maybe' }, h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Return'), gs.map((g) => h('th', { scope: 'col' }, `${fixed(g * 100, 1)}% growth`)))),
+        h('tbody', {}, rs.map((d) => h('tr', {}, h('th', { scope: 'row' }, `${fixed(d * 100, 1)}%`), gs.map((g) => { const x = dcf({ ...inputs, growth: g, discount: d }).perShare; return h('td', { class: g === inputs.growth && d === inputs.discount ? 'on' : '' }, x == null ? '–' : money(Math.max(0, x))); })))))));
+    };
+    const form = h('form', { class: 'stack-y', onsubmit: (e) => e.preventDefault(), oninput: () => paint() }, start.box, growth.box, discount.box, longRun.box, h('div', {}, h('button', { type: 'button', class: 'btn alt sm', onclick: () => { reset(); paint(); } }, 'Reset the numbers')));
+    el.replaceChildren(h('div', { class: 'two' }, h('div', { class: 'stack-y', style: 'gap:22px' }, out), form), h('div', { class: 'two', style: 'margin-top:36px' }, h('div', {}, h('h3', {}, 'Cash flow by year'), flowKey, flowBox), growPart), h('div', { style: 'margin-top:28px' }, grid),
+      h('details', {}, h('summary', {}, 'Show the cash flow as a table'), byYear),
+      h('p', { class: 'soft small', style: 'margin:10px 0 0' }, `This is a rough estimate that swings a lot with the guesses, not a price target.${v.sharesChecked ? '' : ' The share count could not be double-checked this time.'} Source: ${meta.demo ? 'sample data' : 'Yahoo Finance'}.`));
+    reset(); paint();
+  }, (e) => el.replaceChildren(h('p', { class: 'soft' }, e.message)));
+  return { el, refresh: () => paint() };
+}
+
 const DAYS = { '1M': 31, '6M': 183, '1Y': 366 }, YEARS = { '5Y': 5, '10Y': 10, '20Y': 20 };
+const PERIOD = { '1D': 'today', '5D': 'over five days', '1M': 'over one month', '6M': 'over six months', '1Y': 'over one year', '5Y': 'over five years', '10Y': 'over ten years', '20Y': 'over 20 years' };
 async function stockView(root, alive, symbol) {
   const q0 = await get(`/api/quote/${enc(symbol)}`);
   const [pf, daily, bench] = await Promise.all([get('/api/portfolio'), get(`/api/history/${enc(symbol)}?range=2Y`).then((x) => x.points), get(`/api/history/${meta.benchmark}?range=2Y`).then((x) => x.points).catch(() => [])]);
@@ -386,10 +544,9 @@ async function stockView(root, alive, symbol) {
       let i = times.length - 1; while (i > 0 && times[i] > t.t) i--; return { i, side: t.side };
     }).filter((m, i, a) => a.findIndex((x) => x.i === m.i && x.side === m.side) === i).slice(0, 12) : [];
     const change = pts.at(-1).c / (range === '1D' && q.prevClose ? q.prevClose : pts[0].c) - 1;
-    const names = { '1D': 'today', '5D': 'over five days', '1M': 'over one month', '6M': 'over six months', '1Y': 'over one year', '5Y': 'over five years', '10Y': 'over ten years', '20Y': 'over 20 years' };
     // A younger stock's line starts later than the period does.
     const late = YEARS[range] && times[0] > Date.now() - YEARS[range] * 365.25 * 86_400_000 + 45 * 86_400_000;
-    title.textContent = `${change >= 0 ? 'Up' : 'Down'} ${plainPct(Math.abs(change))} ${late ? `since ${dYear(times[0])}, where its prices start` : names[range]}`;
+    title.textContent = `${change >= 0 ? 'Up' : 'Down'} ${plainPct(Math.abs(change))} ${late ? `since ${dYear(times[0])}, where its prices start` : PERIOD[range]}`;
     why.set(`Why is it ${change >= 0 ? 'up' : 'down'}?`, [symbol], range);
     const xfmt = range === '1D' ? dTime : YEARS[range] || range === '1Y' ? dYear : dMonth;
     chart(main, { label: `${q.name} price`, times, series, height: 360, fill: kind === 'line', candles: kind === 'candles' ? pts : null, marks, fmt: axis, tipfmt: money, when: range === '1D' || range === '5D' ? dBoth : dFull, xfmt,
@@ -430,7 +587,8 @@ async function stockView(root, alive, symbol) {
   if (b != null) signals.push([`Beta is ${b.toFixed(2)}`, `When the market moved 1%, this moved about ${Math.abs(b).toFixed(1)}% ${b < 0 ? 'the other way' : 'the same way'} on average over the past year.`]);
   const statBox = h('div', {}, h('p', { class: 'soft' }, 'Loading company figures…')), newsBox = h('div', {}, h('p', { class: 'soft' }, 'Gathering headlines…'));
 
-  root.replaceChildren(
+  const worth = q.type === 'EQUITY' ? valueBox(symbol, () => q) : null;
+  root.replaceChildren(...[
     h('section', { class: 'band' }, h('div', { class: 'split' }, h('div', {},
       h('div', { class: 'row between', style: 'align-items:start;margin-bottom:26px' }, head, h('div', { class: 'row', style: 'gap:10px' }, watchBtn, h('a', { class: 'btn alt sm', href: `#compare-${enc(symbol)}`, style: 'text-decoration:none' }, 'Compare'))),
       main, msg, h('div', { class: 'row between', style: 'margin:14px 0' }, choices([['1D', '1D'], ['5D', '5D'], ['1M', '1M'], ['6M', '6M'], ['1Y', '1Y'], ['5Y', '5Y'], ['10Y', '10Y'], ['20Y', '20Y']], range, setRange, 'Time range'), choices([['line', 'Line'], ['candles', 'Candles']], kind, (v) => { kind = v; paintMain(); }, 'Chart style')),
@@ -439,8 +597,9 @@ async function stockView(root, alive, symbol) {
       lower, h('details', {}, h('summary', {}, 'Show the latest prices as a table'), rowsBox)), ticket)),
     h('section', { class: 'band wash' }, h('div', { class: 'two' }, h('div', {}, h('h2', {}, 'Technical signals'), h('ul', { class: 'read' }, signals.map(([t, d]) => h('li', {}, h('b', {}, t), d))), h('p', { class: 'soft', style: 'font-size:15px;margin-top:10px' }, 'These describe the past. They do not predict what comes next.')),
       h('div', {}, h('h2', {}, 'Risk and fundamentals'), facts([['Past year', pct(yc.at(-1) / yc[0] - 1, 1), tint(yc.at(-1) - yc[0])], ['Worst drop in the year', plainPct(ind.maxDrawdown(yc))]]), h('div', { style: 'height:14px' }), statBox))),
-    h('section', { class: 'band' }, h('div', {}, h('h2', {}, 'News'), newsBox)),
-  );
+    worth && h('section', { class: 'band' }, h('div', {}, h('h2', {}, 'What it could be worth'), h('p', { class: 'soft', style: 'margin-bottom:20px' }, 'Discounted cash flow (DCF) adds up the cash a company could make in the future, counted at what it is worth today. Change the numbers to test your own view.'), worth.el)),
+    h('section', { class: worth ? 'band wash' : 'band' }, h('div', {}, h('h2', {}, 'News'), newsBox)),
+  ].filter(Boolean));
   paintHead(); paintTicket(); paintMain();
 
   get(`/api/stats/${enc(symbol)}`).then((x) => statBox.replaceChildren(x.rows.length ? facts(x.rows) : h('p', { class: 'soft' }, 'No company figures were found.'), h('p', { class: 'soft', style: 'font-size:14px;margin-top:10px' }, `Source: ${x.source}`)), (e) => statBox.replaceChildren(h('p', { class: 'soft' }, `Company figures are not available. ${e.message}`)));
@@ -461,7 +620,7 @@ async function stockView(root, alive, symbol) {
     paint();
   }, (e) => newsBox.replaceChildren(h('p', { class: 'soft' }, `News is not available. ${e.message}`)));
 
-  return async () => { const fresh = await get(`/api/quote/${enc(symbol)}`); if (!alive()) return; q = fresh; paintHead(); paintTicket(); };
+  return async () => { const fresh = await get(`/api/quote/${enc(symbol)}`); if (!alive()) return; q = fresh; paintHead(); paintTicket(); worth?.refresh(); };
 }
 
 // ---- puts and calls ----

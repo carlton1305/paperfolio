@@ -2,6 +2,7 @@
 import { UserError } from './engine.js';
 import { estimateOptions } from './pricing.js';
 import { tone } from './tone.js';
+import { valuationFor } from './dcf.js';
 
 const DAY = 86_400_000;
 const COMPANIES = [
@@ -109,6 +110,12 @@ export const demoMarket = {
       failed: [],
       items: titles.map((title, i) => ({ title, url: null, source: ['Sample Wire', 'Example Business Daily', 'Placeholder Post'][i % 3], time: Date.now() - (i * 9 + 2) * 3_600_000, summary: '', via: 'Sample', about: true, tone: tone(title) })),
     };
+  },
+  async valuation(symbol) {
+    const c = company(symbol), quote = await this.quote(symbol), r = rng(hash(symbol) + 7), shares = Math.round(2e8 + r() * 9e8), year = new Date().getUTCFullYear();
+    const growth = 0.02 + r() * 0.12, now = c[3] < 0 ? -4e8 : shares * quote.price * (0.03 + r() * 0.04), past = (v) => [3, 2, 1, 0].map((n) => ({ date: `${year - 1 - n}-12-31`, value: v / (1 + growth) ** n }));
+    const accounts = { currency: 'USD', sector: c[7] === 'Banks' ? 'Financial Services' : c[7], industry: c[7], flows: past(now), revenue: past(Math.abs(now) * 8), latest: past(now).at(-1), interest: now > 0 ? now * 0.05 : 5e7, tax: 0.21, cash: Math.abs(now) * 1.5, debt: Math.abs(now) * 1.2, shares, sharesChecked: true };
+    return valuationFor(quote, accounts, daily(symbol).slice(-504), daily('MKT').slice(-504), 0.045);
   },
   async stats(symbol) {
     const c = company(symbol), r = rng(hash(symbol)), price = daily(symbol).at(-1).c, pe = 11 + r() * 30;
